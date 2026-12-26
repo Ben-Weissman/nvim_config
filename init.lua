@@ -283,6 +283,17 @@ do
     group = vim.api.nvim_create_augroup('kickstart-highlight-yank', { clear = true }),
     callback = function() vim.hl.on_yank() end,
   })
+
+  -- Create missing folders on save: ":e src/main.cpp", then ":w" works even if src/ does not exist yet.
+  -- Must be registered before conform (section 7): format on save runs git inside the file's folder.
+  vim.api.nvim_create_autocmd('BufWritePre', {
+    group = vim.api.nvim_create_augroup('custom-create-folders', { clear = true }),
+    desc = 'Create the missing parent folders of the file being saved',
+    callback = function(args)
+      if args.match:match '^%a[%w+.-]*://' then return end -- not a file on disk (scp://, oil://, ...)
+      vim.fn.mkdir(vim.fn.fnamemodify(args.match, ':p:h'), 'p') -- 'p': no error if it already exists
+    end,
+  })
 end
 
 -- ============================================================
@@ -393,6 +404,7 @@ do
       topdelete = { text = '‾' }, ---@diagnostic disable-line: missing-fields
       changedelete = { text = '~' }, ---@diagnostic disable-line: missing-fields
     },
+    attach_to_untracked = true, -- signs in new files too (every line is an added line)
     -- gitsigns.nvim's recommended keymaps:
     on_attach = function(bufnr)
       -- Navigation
@@ -411,6 +423,21 @@ do
           gitsigns.nav_hunk 'prev'
         end
       end, { desc = 'Jump to previous git [c]hange', buf = bufnr })
+
+      -- Short keys for the change signs
+      vim.keymap.set('n', ']h', function() gitsigns.nav_hunk 'next' end, { desc = 'Next git change', buf = bufnr })
+      vim.keymap.set('n', '[h', function() gitsigns.nav_hunk 'prev' end, { desc = 'Previous git change', buf = bufnr })
+      vim.keymap.set('n', ']H', function() gitsigns.nav_hunk 'last' end, { desc = 'Last git change', buf = bufnr })
+      vim.keymap.set('n', '[H', function() gitsigns.nav_hunk 'first' end, { desc = 'First git change', buf = bufnr })
+      vim.keymap.set('n', 'gH', gitsigns.reset_hunk, { desc = 'Reset git change', buf = bufnr })
+      vim.keymap.set('x', 'gH', function() gitsigns.reset_hunk { vim.fn.line '.', vim.fn.line 'v' } end, { desc = 'Reset git change', buf = bufnr })
+
+      vim.keymap.set('n', '<leader>go', function()
+        local show = not require('gitsigns.config').config.linehl
+        gitsigns.toggle_linehl(show)
+        gitsigns.toggle_word_diff(show)
+        gitsigns.toggle_deleted(show)
+      end, { desc = '[G]it [o]verlay of changes (toggle)', buf = bufnr })
 
       -- Visual mode actions
       vim.keymap.set('v', '<leader>hs', function() gitsigns.stage_hunk { vim.fn.line '.', vim.fn.line 'v' } end, { desc = 'git [s]tage hunk', buf = bufnr })
@@ -447,7 +474,7 @@ do
       { '<leader>t', group = '[T]oggle' },
       { '<leader>h', group = 'Git [H]unk', mode = { 'n', 'v' } }, -- Enable gitsigns recommended keymaps first
       { 'gr', group = 'LSP Actions', mode = { 'n' } },
-      { '<leader>p', group = '[P]erforce' },
+      { '<leader>g', group = '[G]it' },
     },
   }
 
@@ -592,7 +619,7 @@ do
   local builtin = require 'telescope.builtin'
   vim.keymap.set('n', '<leader>sh', builtin.help_tags, { desc = '[S]earch [H]elp' })
   vim.keymap.set('n', '<leader>sk', builtin.keymaps, { desc = '[S]earch [K]eymaps' })
-  -- <leader>sf (find files) and <leader>sg (grep): custom/search.lua (whole workspace, modem_proc/rf results first)
+  -- <leader>sf (find files) and <leader>sg (grep): custom/search.lua (whole repository)
   vim.keymap.set('n', '<leader>ss', builtin.builtin, { desc = '[S]earch [S]elect Telescope' })
   vim.keymap.set({ 'n', 'v' }, '<leader>sw', builtin.grep_string, { desc = '[S]earch current [W]ord' })
   vim.keymap.set('n', '<leader>sd', builtin.diagnostics, { desc = '[S]earch [D]iagnostics' })
@@ -782,6 +809,8 @@ do
       --
       -- This may be unwanted, since they displace some of your code
       if client and client:supports_method('textDocument/inlayHint', event.buf) then
+        -- C/C++: hints are on from the start (parameter names, deduced types); <leader>th hides / shows them
+        if client.name == 'clangd' then vim.lsp.inlay_hint.enable(true, { bufnr = event.buf }) end
         map('<leader>th', function() vim.lsp.inlay_hint.enable(not vim.lsp.inlay_hint.is_enabled { bufnr = event.buf }) end, '[T]oggle Inlay [H]ints')
       end
     end,
@@ -792,18 +821,8 @@ do
   --  See `:help lsp-config` for information about keys and how to configure
   ---@type table<string, vim.lsp.Config>
   local servers = {
-    -- C / C++: same clangd and arguments as VS Code (workspace .vscode/settings.json).
-    -- $NVIM_CLANGD = path of the clangd to use (e.g. the one your toolchain ships, like VS Code "clangd.path");
-    -- without it: the clangd in PATH or Mason's.
+    -- C / C++: clangd with its default arguments
     clangd = {
-      cmd = {
-        (vim.env.NVIM_CLANGD and vim.fn.executable(vim.env.NVIM_CLANGD) == 1) and vim.env.NVIM_CLANGD or 'clangd',
-        '-log=error',
-        '-pretty',
-        '--background-index',
-        '--malloc-trim',
-        '-j=1',
-      },
       -- lspconfig also lists c.doxygen / cpp.doxygen / objc / cuda; Neovim has no such filetypes (checkhealth warning)
       filetypes = { 'c', 'cpp' },
     },
@@ -906,7 +925,7 @@ do
   local format_changed = require 'custom.format_changed'
   require('conform').setup {
     notify_on_error = true,
-    -- Only C/C++ format on save, and only the lines changed against the Perforce have revision
+    -- Only C/C++ format on save, and only the lines changed since the last git commit
     format_on_save = function(bufnr) return format_changed.format_on_save(bufnr) end,
     default_format_opts = {
       lsp_format = 'fallback', -- Use external formatters if configured below, otherwise use LSP formatting. Set to `false` to disable LSP formatting entirely.
@@ -1092,7 +1111,7 @@ do
   -- require 'kickstart.plugins.debug'
   -- require 'kickstart.plugins.indent_line'
   -- require 'kickstart.plugins.lint'
-  -- require 'kickstart.plugins.autopairs'
+  require 'kickstart.plugins.autopairs' -- typing { ( [ or a quote adds the closing one; Enter inside {} puts } on its own line
   -- require 'kickstart.plugins.neo-tree'
 
   -- NOTE: You can add your own plugins, configuration, etc. in `lua/custom/plugins/*.lua`.
@@ -1110,7 +1129,7 @@ do
   -- require 'custom.plugins.git'
 
   -- Our additions (files in ~/.config/nvim/lua/custom/)
-  require('custom.perforce').setup() -- p4 edit on first change, p4 add on new file, :P4Diff, change signs
+  require('custom.git').setup() -- <leader>g keys, :GitDiff, :GitAdd
   require 'custom.extras' -- nvim-tree, harpoon, undo tree
 end
 

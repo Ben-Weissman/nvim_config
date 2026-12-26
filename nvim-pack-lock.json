@@ -47,6 +47,10 @@
       "rev": "76b6d4f51eaa6c0ff9c6ca3e4495076f2cf98316",
       "src": "https://github.com/nvim-mini/mini.nvim"
     },
+    "nvim-autopairs": {
+      "rev": "f44225babc62e66ab77e4a9ab3af5223cbe518e4",
+      "src": "https://github.com/windwp/nvim-autopairs"
+    },
     "nvim-lspconfig": {
       "rev": "06aa01dd2fbc5ae0b0da17789c04d1a2c793e731",
       "src": "https://github.com/neovim/nvim-lspconfig"

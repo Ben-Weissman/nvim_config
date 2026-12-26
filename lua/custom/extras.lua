@@ -1,10 +1,9 @@
 -- Overview: extra plugins on top of kickstart: nvim-tree (file tree), harpoon (quick file marks),
 -- treesitter-context (sticky function name), and the undo tree that ships with Neovim (nvim.undotree, no download).
 -- Also: sessions per workspace (custom/session.lua), <leader>cb to close a buffer (mini.bufremove), and
--- file search / grep with the modem_proc/rf results first (custom/search.lua), and <M-j> / <M-k> to walk the
+-- file search / grep over the repository (custom/search.lua), and <M-j> / <M-k> to walk the
 -- quickfix / location list.
 -- The One Dark Pro colorscheme is set in init.lua (section 4), where kickstart sets its colorscheme.
--- nvim-tree also runs the Perforce add/delete from custom/perforce.lua, like VS Code's explorer does.
 
 local function gh(repo) return 'https://github.com/' .. repo end
 
@@ -13,13 +12,12 @@ local TREE_SIDE = 'right' -- VS Code "workbench.sideBar.location": "right"
 local TREE_WIDTH = 40
 local HARPOON_SLOTS = 4 -- <leader>1 .. <leader>4
 
-local perforce = require 'custom.perforce'
 local session = require 'custom.session'
 
 -- [[ Sessions: buffers / windows come back per workspace (custom/session.lua) ]]
 session.setup()
 
--- [[ Telescope: find files / grep over the workspace, modem_proc/rf results first, then modem_proc, then the rest ]]
+-- [[ Telescope: find files / grep over the whole git repository ]]
 require('custom.search').setup()
 
 -- [[ w / b / e stop inside snake_case and camelCase names (custom/subword_motion.lua) ]]
@@ -52,9 +50,9 @@ end
 vim.keymap.set('n', '<M-j>', function() step_through_list(1) end, { desc = 'Next entry in the quickfix / location list' })
 vim.keymap.set('n', '<M-k>', function() step_through_list(-1) end, { desc = 'Previous entry in the quickfix / location list' })
 
--- [[ Auto-reload: files changed on disk by another program (an agent, p4 sync) show up in Neovim ]]
+-- [[ Auto-reload: files changed on disk by another program (an agent, git checkout) show up in Neovim ]]
 -- Neovim only looks at the disk on certain events, so check on the ones below. Buffers without unsaved changes
--- reload silently (custom/perforce.lua); a buffer with unsaved changes still asks.
+-- reload silently; a buffer with unsaved changes still asks.
 vim.o.autoread = true
 vim.api.nvim_create_autocmd({ 'FocusGained', 'BufEnter', 'CursorHold', 'CursorHoldI', 'TermLeave' }, {
   group = vim.api.nvim_create_augroup('custom-autoreload', { clear = true }),
@@ -89,23 +87,19 @@ vim.pack.add { { src = gh 'nvim-tree/nvim-tree.lua', version = vim.version.range
 require('nvim-tree').setup {
   view = { side = TREE_SIDE, width = TREE_WIDTH },
   update_focused_file = { enable = true }, -- show the current file in the tree
-  git = { enable = false }, -- Perforce workspaces, not git; also faster on big trees
+  git = { enable = true }, -- git status icons
   renderer = { group_empty = true },
-  filters = { dotfiles = false },
+  filters = { dotfiles = false, git_ignored = false }, -- show dotfiles and files in .gitignore (H / I in the tree hide them)
 }
 vim.keymap.set('n', '<leader>e', '<cmd>NvimTreeFindFileToggle<CR>', { desc = 'File tr[e]e (toggle)' })
-
--- Perforce: files created / deleted in the tree are added / deleted in p4 (VS Code addOnFileCreate / deleteOnFileDelete)
-local tree_api = require 'nvim-tree.api'
-tree_api.events.subscribe(tree_api.events.Event.FileCreated, function(data) perforce.add(data.fname) end)
-tree_api.events.subscribe(tree_api.events.Event.FileRemoved, function(data) perforce.delete(data.fname) end)
 
 -- [[ harpoon: mark a few files and jump between them ]]
 vim.pack.add { { src = gh 'ThePrimeagen/harpoon', version = 'harpoon2' } }
 local harpoon = require 'harpoon'
 -- Harpoon's default: one list per current folder. Its paths are relative to that folder, so the key must
--- stay the folder itself (a workspace session restores the folder it was saved in).
-harpoon:setup()
+-- stay the folder itself (a workspace session keeps the folder Neovim was started in).
+-- Keep edits made in the menu (dd to remove, p to reorder) when it is closed with q / Esc, and write them to disk
+harpoon:setup { settings = { save_on_toggle = true, sync_on_ui_close = true } }
 vim.keymap.set('n', '<leader>a', function() harpoon:list():add() end, { desc = 'Harpoon: [a]dd file' })
 vim.keymap.set('n', '<leader>m', function() harpoon.ui:toggle_quick_menu(harpoon:list()) end, { desc = 'Harpoon: [m]enu' })
 for slot = 1, HARPOON_SLOTS do

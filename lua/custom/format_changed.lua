@@ -2,8 +2,9 @@
 --   on save   -> format only the changed lines ("editor.formatOnSaveMode": "modifications")
 --   on paste  -> format the pasted lines ("editor.formatOnPaste": true)
 --   <leader>f -> format only the changed lines (same as on save), or the selection in visual mode
--- "Changed lines" = lines that differ from the Perforce have revision (custom/perforce.lua).
--- A new file (not in the depot yet) counts as all changed. Outside a workspace nothing is formatted on save.
+-- "Changed lines" = lines that differ from the last git commit (custom/git.lua).
+-- A new file (not committed yet) counts as all changed. Outside a git repository, and for files in .gitignore,
+-- nothing is formatted on save.
 
 local M = {}
 
@@ -12,14 +13,10 @@ local M = {}
 local CLANG_FORMAT_PATH = vim.env.NVIM_CLANG_FORMAT or 'clang-format'
 local FORMAT_FILETYPES = { c = true, cpp = true }
 local FORMAT_TIMEOUT_MS = 3000
--- Copied from the VS Code user setting "clang-format.style"
+-- Based on the VS Code user setting "clang-format.style", with the opening { on the same line (Attach)
 local CLANG_FORMAT_STYLE = table.concat({
   '{ BasedOnStyle: LLVM, IndentWidth: 4, UseTab: Never, ColumnLimit: 150, AlignConsecutiveMacros: Consecutive,',
-  'BreakStringLiterals: false, ReflowComments: false, BreakBeforeBraces: Custom,',
-  'BraceWrapping: { AfterClass: true, AfterControlStatement: Always, AfterEnum: true, AfterFunction: true,',
-  'AfterNamespace: true, AfterStruct: true, AfterUnion: true, AfterExternBlock: true, BeforeCatch: true,',
-  'BeforeElse: true, BeforeLambdaBody: true, BeforeWhile: true, SplitEmptyFunction: false,',
-  'SplitEmptyRecord: false, SplitEmptyNamespace: false },',
+  'BreakStringLiterals: false, ReflowComments: false, BreakBeforeBraces: Attach,',
   'AllowShortIfStatementsOnASingleLine: Never, AllowShortLoopsOnASingleLine: false,',
   'AllowShortCaseLabelsOnASingleLine: false, AllowShortBlocksOnASingleLine: Never,',
   'AllowShortFunctionsOnASingleLine: None, PointerAlignment: Left, ReferenceAlignment: Left,',
@@ -27,14 +24,14 @@ local CLANG_FORMAT_STYLE = table.concat({
   'AlignTrailingComments: true, SortIncludes: Never, IndentPPDirectives: None, NamespaceIndentation: None }',
 }, ' ')
 
-local perforce = require 'custom.perforce'
+local git = require 'custom.git'
 
 -- Path of clang-format: $NVIM_CLANG_FORMAT, else the first one in PATH.
 local function clang_format_command() return vim.fn.executable(CLANG_FORMAT_PATH) == 1 and CLANG_FORMAT_PATH or 'clang-format' end
 
 -- Return the changed line ranges { {first, last}, ... } of a buffer, or nil if the base is unknown.
 function M.changed_ranges(buf)
-  local base = perforce.get_base(buf)
+  local base = git.get_base(buf)
   if not base then return nil end
   local current = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   if #base == 0 then return #current > 0 and { { 1, #current } } or {} end
@@ -91,7 +88,7 @@ function M.setup()
     range_args = function(_, ctx) return add_line_args(base_args(ctx), { { ctx.range.start[1], ctx.range['end'][1] } }) end,
   }
 
-  -- Only the lines that differ from the Perforce have revision.
+  -- Only the lines that differ from the last git commit.
   conform.formatters.clang_format_changed = {
     command = clang_format_command,
     stdin = true,
@@ -121,11 +118,13 @@ end
 -- conform format_on_save options for a buffer (nil = do not format).
 function M.format_on_save(buf)
   if not FORMAT_FILETYPES[vim.bo[buf].filetype] then return nil end
+  local ranges = M.changed_ranges(buf)
+  if not ranges or #ranges == 0 then return nil end -- nothing to format (conform would show a warning)
   return { formatters = { 'clang_format_changed' }, lsp_format = 'never', timeout_ms = FORMAT_TIMEOUT_MS }
 end
 
--- <leader>f for C/C++: the selection in visual mode; otherwise only the lines changed against the Perforce have
--- revision (the whole file when that revision is unknown, e.g. outside a workspace). Conform defaults for other files.
+-- <leader>f for C/C++: the selection in visual mode; otherwise only the lines changed since the last git
+-- commit (the whole file when that is unknown, e.g. outside a repository). Conform defaults for other files.
 function M.format_buffer()
   if FORMAT_FILETYPES[vim.bo.filetype] then
     local in_visual_mode = vim.fn.mode():match '[vV\22]' ~= nil
